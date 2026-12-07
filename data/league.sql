@@ -14,7 +14,7 @@ CREATE TABLE divisions (
     next_matchday INTEGER NOT NULL DEFAULT 1,      -- next matchday to announce
     last_post_date TEXT,                           -- YYYY-MM-DD of last daily post
     recapped_through INTEGER NOT NULL DEFAULT 0,   -- last matchday whose results were posted
-    champion_announced INTEGER NOT NULL DEFAULT 0,
+    champion_announced INTEGER NOT NULL DEFAULT 0, auto_register INTEGER NOT NULL DEFAULT 0, tier INTEGER,
     UNIQUE (guild_id, name, season)
 );
 CREATE TABLE fixtures (
@@ -38,13 +38,24 @@ CREATE TABLE meta (
 );
 INSERT INTO "meta" VALUES('admin_channel_id','1579462384131768371');
 INSERT INTO "meta" VALUES('guild_id','1579452554708779040');
-INSERT INTO "meta" VALUES('cursor:1579462384131768371','1579462514318778390');
+INSERT INTO "meta" VALUES('cursor:1579462384131768371','1579482744818503701');
 CREATE TABLE players (
     id INTEGER PRIMARY KEY,
     division_id INTEGER NOT NULL REFERENCES divisions(id),
     discord_id INTEGER NOT NULL,
     name TEXT NOT NULL,
-    team TEXT,
+    team TEXT, avatar TEXT,
     UNIQUE (division_id, discord_id)
+);
+CREATE TABLE screenshots (
+    id INTEGER PRIMARY KEY,
+    fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
+    path TEXT NOT NULL,                 -- relative to the website folder
+    message_id INTEGER,
+    uploaded_by INTEGER,
+    status TEXT NOT NULL DEFAULT 'new', -- new | read | failed | skipped
+    stats TEXT,                         -- JSON, oriented home/away
+    error TEXT,
+    created_at TEXT
 );
 COMMIT;
