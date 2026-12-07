@@ -439,11 +439,14 @@ class Row:
         return self.w * POINTS_WIN + self.d * POINTS_DRAW + self.l * POINTS_LOSS
 
 
-def table(conn, division_id) -> list[Row]:
+def table(conn, division_id, up_to_matchday=None) -> list[Row]:
     rows = {p["id"]: Row(p["id"], p["name"], p["discord_id"]) for p in players(conn, division_id)}
-    played = conn.execute(
-        "SELECT * FROM fixtures WHERE division_id = ? AND status = 'confirmed' "
-        "ORDER BY matchday, confirmed_at, id", (division_id,)).fetchall()
+    q = "SELECT * FROM fixtures WHERE division_id = ? AND status = 'confirmed'"
+    args = [division_id]
+    if up_to_matchday is not None:
+        q += " AND matchday <= ?"
+        args.append(up_to_matchday)
+    played = conn.execute(q + " ORDER BY matchday, confirmed_at, id", args).fetchall()
     for f in played:
         h, a = rows[f["home_id"]], rows[f["away_id"]]
         hg, ag = f["home_goals"], f["away_goals"]

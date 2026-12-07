@@ -23,6 +23,7 @@ jobs:
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           SITE_TITLE: Rebellion League
+          SITE_URL: https://noelthejes.github.io/Rebellion-league/
         run: python3 run.py
 
       - name: Save league data and website

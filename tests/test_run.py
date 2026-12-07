@@ -142,7 +142,7 @@ def test_full_flow():
     out = tempfile.mkdtemp()
     S.build(conn, out)
     html = open(os.path.join(out, "index.html")).read()
-    assert "Table" in html and "Best attack" in html
+    assert "Standings" in html and "Golden Boot" in html
     if os.environ.get("DUMP"):
         open(os.environ["DUMP"], "w").write(html)
 

@@ -5,6 +5,7 @@ always-on bot) can deliver them.
 """
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -39,7 +40,11 @@ def plan_daily_post(conn, div, today: date, tz: ZoneInfo) -> list[str]:
         od = R.overdue_text(conn, did, nxt - 1)
         if od:
             out.append(od)
-        out.append(R.table_text(conn, did))
+        tbl = R.table_text(conn, did)
+        site = os.environ.get("SITE_URL")
+        if site:
+            tbl += f"\n🌐 Full table, stats and fixtures: {site}"
+        out.append(tbl)
         conn.execute("UPDATE divisions SET recapped_through = ? WHERE id = ?", (nxt - 1, did))
 
     if nxt <= total:
