@@ -65,6 +65,16 @@ class Discord:
         return [int(u["id"]) for u in
                 self._req("GET", f"/channels/{channel_id}/messages/{message_id}/reactions/{e}?limit=100")]
 
+    def guild_members(self, guild_id):
+        """Needs the Server Members Intent switched on for the bot."""
+        out, after = [], 0
+        while True:
+            batch = self._req("GET", f"/guilds/{guild_id}/members?limit=1000&after={after}")
+            out += batch
+            if len(batch) < 1000:
+                return out
+            after = batch[-1]["user"]["id"]
+
     # writing
     def send(self, channel_id, content, reply_to=None):
         body = {"content": content, "allowed_mentions": {"parse": ["users"], "replied_user": False}}
@@ -76,3 +86,12 @@ class Discord:
         e = urllib.parse.quote(emoji)
         self._req("PUT", f"/channels/{channel_id}/messages/{message_id}/reactions/{e}/@me")
         time.sleep(0.3)
+
+
+def download(url: str, max_bytes: int = 8_000_000) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "DiscordBot (league-bot, 1.0)"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = r.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise RuntimeError("Image too large")
+    return data

@@ -1,0 +1,42 @@
+{
+  "title": "Rebellion Tour",
+  "era": "New Era",
+  "tagline": "Every season, every record, from one.",
+  "discord_invite": "",
+  "upcoming": [
+    {
+      "name": "2nd Division",
+      "note": "Season 1 of the new era starts soon. Join the Discord server and you're registered automatically."
+    },
+    {
+      "name": "1st Division",
+      "note": "Launches after the 2nd Division season. The top 12 are promoted."
+    }
+  ],
+  "history": {
+    "intro": "The original era of the Rebellion Tour, played on WhatsApp. Retired with respect. These records stay in the books for good.",
+    "champions": [
+      {
+        "season": "Example season",
+        "competition": "Rebellion Tour",
+        "winner": "Add the winner",
+        "runner_up": "",
+        "note": "Replace these examples with the real history"
+      }
+    ],
+    "records": [
+      {
+        "record": "Most titles",
+        "holder": "Add name",
+        "value": "",
+        "note": ""
+      }
+    ],
+    "legends": [
+      {
+        "name": "Add a legend",
+        "text": "A line about why they are remembered."
+      }
+    ]
+  }
+}

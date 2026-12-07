@@ -53,11 +53,38 @@ CREATE TABLE IF NOT EXISTS fixtures (
     confirmed_at TEXT,
     note TEXT
 );
+CREATE TABLE IF NOT EXISTS screenshots (
+    id INTEGER PRIMARY KEY,
+    fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
+    path TEXT NOT NULL,                 -- relative to the website folder
+    message_id INTEGER,
+    uploaded_by INTEGER,
+    status TEXT NOT NULL DEFAULT 'new', -- new | read | failed | skipped
+    stats TEXT,                         -- JSON, oriented home/away
+    error TEXT,
+    created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
 """
+
+
+MIGRATIONS = [
+    ("players", "avatar", "ALTER TABLE players ADD COLUMN avatar TEXT"),
+    ("divisions", "auto_register", "ALTER TABLE divisions ADD COLUMN auto_register INTEGER NOT NULL DEFAULT 0"),
+    ("divisions", "tier", "ALTER TABLE divisions ADD COLUMN tier INTEGER"),
+]
+
+
+def migrate(conn):
+    """Add columns introduced after the first release to an existing database."""
+    for table, col, ddl in MIGRATIONS:
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        if cols and col not in cols:
+            conn.execute(ddl)
+    conn.commit()
 
 
 def meta_get(conn, key, default=None):
@@ -82,6 +109,7 @@ def connect(path: str = "league.db") -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
 
 
@@ -140,13 +168,13 @@ def division_for_results_channel(conn, channel_id):
         (channel_id,)).fetchone()
 
 
-def add_player(conn, division_id, discord_id, name, team=None) -> int:
+def add_player(conn, division_id, discord_id, name, team=None, avatar=None) -> int:
     div = get_division(conn, division_id)
     if div["status"] != "setup":
         raise ValueError("Players can only be added before the season starts.")
     cur = conn.execute(
-        "INSERT INTO players (division_id, discord_id, name, team) VALUES (?, ?, ?, ?)",
-        (division_id, discord_id, name, team))
+        "INSERT INTO players (division_id, discord_id, name, team, avatar) VALUES (?, ?, ?, ?, ?)",
+        (division_id, discord_id, name, team, avatar))
     conn.commit()
     return cur.lastrowid
 
@@ -484,3 +512,42 @@ def unbeaten_run(form):
             break
         n += 1
     return n
+
+
+# --------------------------------------------------------------------------
+# Screenshots and match stats
+# --------------------------------------------------------------------------
+
+def add_screenshot(conn, fixture_id, path, message_id=None, uploaded_by=None) -> int:
+    cur = conn.execute(
+        "INSERT INTO screenshots (fixture_id, path, message_id, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?)",
+        (fixture_id, path, message_id, uploaded_by, now_iso()))
+    conn.commit()
+    return cur.lastrowid
+
+
+def screenshots_for(conn, fixture_id):
+    return conn.execute("SELECT * FROM screenshots WHERE fixture_id = ? ORDER BY id", (fixture_id,)).fetchall()
+
+
+def recent_fixture_for_player(conn, division_id, discord_id, hours=48):
+    """The latest reported fixture of this player, for a screenshot sent on its own."""
+    p = player_by_discord(conn, division_id, discord_id)
+    if not p:
+        return None
+    rows = conn.execute(
+        "SELECT * FROM fixtures WHERE division_id = ? AND (home_id = ? OR away_id = ?) "
+        "AND status IN ('pending', 'confirmed', 'disputed') AND reported_at IS NOT NULL "
+        "ORDER BY reported_at DESC LIMIT 1", (division_id, p["id"], p["id"])).fetchall()
+    if not rows:
+        return None
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(rows[0]["reported_at"])
+    return rows[0] if age.total_seconds() <= hours * 3600 else None
+
+
+def update_player_profile(conn, discord_id, name=None, avatar=None):
+    if name:
+        conn.execute("UPDATE players SET name = ? WHERE discord_id = ?", (name, discord_id))
+    if avatar is not None:
+        conn.execute("UPDATE players SET avatar = ? WHERE discord_id = ?", (avatar, discord_id))
+    conn.commit()

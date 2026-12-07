@@ -7,9 +7,10 @@ There's no server to pay for. GitHub Actions wakes the robot about every 15 minu
 2. reads results players typed in each division's results channel
 3. checks the ✅ / ❌ reactions on reported results
 4. auto-confirms results nobody disputed within 24h
-5. makes the daily post once its time has passed: yesterday's results, talking points,
+5. saves result screenshots and (with a free Gemini key) reads the match stats off them
+6. makes the daily post once its time has passed: yesterday's results, talking points,
    overdue matches, table with form, today's fixtures and deadline
-6. updates the website (GitHub Pages) when anything changed
+7. updates `docs/data.json`, which the website reads
 
 The league data lives in `data/league.sql` (readable text). Each change is a commit,
 so the history doubles as an audit log.
@@ -23,6 +24,24 @@ In the results channel, type any of:
 
 The robot replies within about 15 minutes, and the opponent taps ✅ (or ❌ if it's wrong).
 
+## Website
+
+`docs/` is a static, interactive site (GitHub Pages): home, one page per division (table with
+home/away/last-5 views, fixtures, results, stats, title-race chart), player profiles, match pages
+with AI-read stats and screenshots, head-to-head, records and history. Preview it with made-up
+data at `…/?demo` (regenerate with `python3 tools/make_demo.py`).
+
+Edit `docs/league-info.json` for the Discord invite link, upcoming divisions and the original-era
+history (champions, records, legends).
+
+## Screenshots and match analysis
+
+Players post the eFootball result/stats screenshot in the results channel, with the result message or
+on its own (it's attached to their latest match). Add a `GEMINI_API_KEY` repository secret
+(free key from https://aistudio.google.com/apikey) and the robot reads possession, shots, passes,
+tackles, saves, goalscorers and more. If the screenshot's score doesn't match the recorded score, admins
+are told in #league-admin.
+
 ## Admin commands (in #league-admin)
 
 ```
@@ -35,6 +54,8 @@ The robot replies within about 15 minutes, and the opponent taps ✅ (or ❌ if 
 !result @home 3-1 @away          (add "md 5" to correct an older match)
 !forfeit @winner @loser
 !postnow 2nd Division
+!autoregister 2nd Division on   (members who join the server are added until kick-off)
+!sync
 !status
 ```
 You can leave out the division name while only one division exists.

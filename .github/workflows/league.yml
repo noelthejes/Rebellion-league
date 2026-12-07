@@ -22,7 +22,8 @@ jobs:
       - name: Read Discord, post fixtures, update table
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
-          SITE_TITLE: Rebellion League
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SITE_TITLE: Rebellion Tour
           SITE_URL: https://noelthejes.github.io/Rebellion-league/
         run: python3 run.py
 

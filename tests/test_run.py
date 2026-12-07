@@ -9,11 +9,12 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import league as L  # noqa: E402
 import run as RUN  # noqa: E402
-import site_builder as S  # noqa: E402
+import export as X  # noqa: E402
+import vision as V  # noqa: E402
 
 TZ = ZoneInfo("Europe/London")
 ADMIN, FIX, RES, GUILD, NOEL = 900, 901, 902, 1, 42
-PLAYERS = list(range(100, 112))
+PLAYERS = list(range(100, 120))
 
 
 class FakeDiscord:
@@ -81,14 +82,14 @@ def test_full_flow():
 
     api.post(ADMIN, NOEL, "!create 2nd Division <#901> <#902> 18:00")
     api.post(ADMIN, NOEL, "!add " + " ".join(mention(u) for u in PLAYERS), mentions=PLAYERS)
-    api.post(ADMIN, NOEL, "!set promote 10")
+    api.post(ADMIN, NOEL, "!set promote 12")
     api.post(ADMIN, NOEL, "!start")
     tick(t0 + timedelta(minutes=15))
     admin_out = "\n".join(api.bot_texts(ADMIN))
     assert "Created **2nd Division**" in admin_out
-    assert "now has 12 players" in admin_out
-    assert "started with 22 matchdays" in admin_out
-    assert any("Matchday 1/22" in t for t in api.bot_texts(FIX))
+    assert "now has 20 players" in admin_out
+    assert "started with 38 matchdays" in admin_out
+    assert any("Matchday 1/38" in t for t in api.bot_texts(FIX))
 
     # a player reports, opponent confirms
     f = L.fixtures(conn, 1, 1)[0]
@@ -125,26 +126,22 @@ def test_full_flow():
     # play out the season: admin enters the rest, a tick each evening
     rng = random.Random(3)
     day = t0.replace(hour=18, minute=5)
-    for i in range(24):
+    for i in range(40):
         for f in L.fixtures(conn, 1):
             if f["status"] != "confirmed" and f["matchday"] < L.get_division(conn, 1)["next_matchday"]:
                 L.admin_set_result(conn, f["id"], rng.randint(0, 4), rng.randint(0, 4), NOEL)
         tick(day + timedelta(days=i))
     fix_out = "\n".join(api.bot_texts(FIX))
-    assert "Matchday 22/22" in fix_out and "Champion" in fix_out
-    for md in range(1, 23):
+    assert "Matchday 38/38" in fix_out and "Champion" in fix_out
+    for md in range(1, 39):
         assert fix_out.count(f"Matchday {md} results**") == 1
     # no double posting on the same day
     n = len(api.bot_texts(FIX))
-    tick(day + timedelta(days=23, minutes=30))
+    tick(day + timedelta(days=39, minutes=30))
     assert len(api.bot_texts(FIX)) == n
 
-    out = tempfile.mkdtemp()
-    S.build(conn, out)
-    html = open(os.path.join(out, "index.html")).read()
-    assert "Standings" in html and "Golden Boot" in html
-    if os.environ.get("DUMP"):
-        open(os.environ["DUMP"], "w").write(html)
+    data = X.build(conn)
+    assert len(data["fixtures"]) == 380 and len(data["players"]) == 20
 
 
 def test_admin_help_and_errors():
@@ -158,3 +155,66 @@ def test_admin_help_and_errors():
     RUN.Runner(conn, api, TZ, now=now).run()
     t = api.bot_texts(ADMIN)
     assert "admin commands" in t[1] and "No division yet" in t[2] and "Type `!help`" in t[3]
+
+
+def test_screenshot_is_saved_and_read():
+    conn = L.connect(":memory:")
+    api = FakeDiscord()
+    site = tempfile.mkdtemp()
+    now = datetime(2026, 12, 8, 9, 0, tzinfo=TZ)
+    calls = []
+
+    def fake_vision(data, mime):
+        calls.append(mime)
+        # screen shows the away player on the left
+        return {"is_match_result": True, "left": {"team": "Real", "score": 1}, "right": {"team": "Barca", "score": 3},
+                "stats": {"possession": [40, 60], "shots": [5, 11]},
+                "scorers": [{"side": "right", "player": "Kane", "minute": 12}]}
+
+    def mk():
+        return RUN.Runner(conn, api, TZ, now=now, site_dir=site, downloader=lambda u: b"PNGDATA", vision=fake_vision)
+    mk().run()
+    api.post(ADMIN, NOEL, "!create 2nd Division <#901> <#902>")
+    api.post(ADMIN, NOEL, "!add " + " ".join(mention(u) for u in PLAYERS[:4]), mentions=PLAYERS[:4])
+    api.post(ADMIN, NOEL, "!start")
+    mk().run()
+    f = L.fixtures(conn, 1, 1)[0]
+    h, a = f["home_discord"], f["away_discord"]
+    m = api.post(RES, h, f"{mention(h)} 3-1 {mention(a)}")
+    m["attachments"] = [{"url": "https://cdn/x.png", "content_type": "image/png"}]
+    mk().run()
+    shots = L.screenshots_for(conn, f["id"])
+    assert len(shots) == 1 and shots[0]["status"] == "read" and calls == ["image/png"]
+    assert os.path.exists(os.path.join(site, shots[0]["path"]))
+    data = X.build(conn)
+    fx = [x for x in data["fixtures"] if x["id"] == f["id"]][0]
+    assert fx["analysis"]["stats"]["possession"] == [60, 40]  # flipped to home/away
+    assert fx["analysis"]["scorers"][0]["side"] == "home"
+    # a screenshot sent on its own goes to the player's latest match
+    m2 = api.post(RES, a, "here's mine")
+    m2["attachments"] = [{"url": "https://cdn/y.jpg", "content_type": "image/jpeg"}]
+    mk().run()
+    assert len(L.screenshots_for(conn, f["id"])) == 2
+
+
+def test_orient_and_mismatch():
+    raw = {"left": {"score": 2}, "right": {"score": 2}, "stats": {"shots": [3, 4]}}
+    o = V.orient(raw, 2, 2)
+    assert o["score_matches"] and o["stats"]["shots"] == [3, 4]
+    o = V.orient({"left": {"score": 5}, "right": {"score": 0}}, 1, 0)
+    assert not o["score_matches"]
+
+
+def test_auto_register_members():
+    conn = L.connect(":memory:")
+    api = FakeDiscord()
+    api.guild_members = lambda gid: [{"user": {"id": str(u), "username": f"u{u}", "avatar": "abc"}, "nick": None}
+                                     for u in (301, 302, 303)] + [{"user": {"id": "1", "username": "bot", "bot": True}}]
+    now = datetime(2026, 12, 8, 9, 0, tzinfo=TZ)
+    RUN.Runner(conn, api, TZ, now=now).run()
+    api.post(ADMIN, NOEL, "!create 2nd Division <#901> <#902>")
+    api.post(ADMIN, NOEL, "!autoregister on")
+    RUN.Runner(conn, api, TZ, now=now).run()
+    ps = L.players(conn, 1)
+    assert len(ps) == 3 and ps[0]["avatar"].startswith("https://cdn.discordapp.com/avatars/")
+    assert any("Registered for" in t for t in api.bot_texts(FIX))

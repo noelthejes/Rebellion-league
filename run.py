@@ -17,10 +17,13 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import json
+
+import export as X
 import jobs as J
 import league as L
 import render as R
-import site_builder as S
+import vision as V
 
 log = logging.getLogger("league")
 
@@ -39,6 +42,8 @@ HELP = """**League admin commands** (type them here in #league-admin)
 `!result @home 3-1 @away` enter or fix a result (add `md 5` to correct an older one)
 `!forfeit @winner @loser` 3-0 to the winner
 `!postnow 2nd Division` do today's post right now
+`!autoregister 2nd Division on` everyone who joins the server is added automatically (before kick-off)
+`!sync` add new server members now (needs Server Members Intent)
 `!status` what's set up
 You can leave out the division name while there's only one division."""
 
@@ -48,12 +53,37 @@ def display_name(user: dict) -> str:
     return member.get("nick") or user.get("global_name") or user["username"]
 
 
+def avatar_url(user: dict) -> str | None:
+    h = user.get("avatar")
+    if not h:
+        return None
+    ext = "gif" if str(h).startswith("a_") else "png"
+    return f"https://cdn.discordapp.com/avatars/{user['id']}/{h}.{ext}?size=128"
+
+
+IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/webp": "webp"}
+
+
+def images_in(message: dict):
+    out = []
+    for a in message.get("attachments", []):
+        ct = (a.get("content_type") or "").split(";")[0]
+        if ct in IMAGE_EXT:
+            out.append((a["url"], ct))
+    return out
+
+
 class Runner:
     def __init__(self, conn, api, tz: ZoneInfo, now: datetime | None = None,
-                 auto_confirm_hours: float = 24):
+                 auto_confirm_hours: float = 24, site_dir: str = "docs", downloader=None, vision=None):
         self.conn, self.api, self.tz = conn, api, tz
         self.now = now or datetime.now(tz)
         self.auto_hours = auto_confirm_hours
+        self.site_dir = site_dir
+        if downloader is None:
+            from discord_rest import download as downloader
+        self.download = downloader
+        self.vision = vision if vision is not None else (V.read_screenshot if V.enabled() else None)
 
     # ------------------------------------------------------------------
     def find_admin_channel(self):
@@ -98,10 +128,13 @@ class Runner:
                         reply = f"⚠️ {e}"
                     for part in J.split_message(reply):
                         self.api.send(admin_ch, part, reply_to=m["id"])
+        if guild_id:
+            self.sync_members(guild_id)
         for div in self.conn.execute("SELECT * FROM divisions WHERE status = 'running'").fetchall():
             if div["results_channel_id"]:
                 self.read_results(div)
         self.check_reactions()
+        self.read_screenshots()
         for fid in L.auto_confirm_stale(self.conn, self.auto_hours):
             f = L.fixture(self.conn, fid)
             div = L.get_division(self.conn, f["division_id"])
@@ -120,13 +153,22 @@ class Runner:
         ch = div["results_channel_id"]
         for m in self.new_messages(ch):
             author = int(m["author"]["id"])
+            L.update_player_profile(self.conn, author, avatar=avatar_url(m["author"]))
+            images = images_in(m)
             parsed = L.parse_result(m["content"], author)
             if not parsed:
+                if images:  # a screenshot on its own: attach it to the player's latest match
+                    f = L.recent_fixture_for_player(self.conn, div["id"], author)
+                    if f:
+                        self.save_images(f["id"], images, m)
+                        self.api.react(ch, m["id"], "📸")
                 continue
             out = L.report_result(self.conn, div["id"], author, parsed)
             if not out.ok:
                 self.api.send(ch, f"🤔 {out.message}", reply_to=m["id"])
                 continue
+            if images:
+                self.save_images(out.fixture_id, images, m)
             f = L.fixture(self.conn, out.fixture_id)
             msg = self.api.send(
                 ch,
@@ -137,6 +179,104 @@ class Runner:
             L.set_report_message(self.conn, f["id"], int(msg["id"]))
             self.api.react(ch, msg["id"], CONFIRM)
             self.api.react(ch, msg["id"], DISPUTE)
+
+    def save_images(self, fixture_id, images, message):
+        os.makedirs(os.path.join(self.site_dir, "shots"), exist_ok=True)
+        for url, ct in images[:4]:
+            try:
+                data = self.download(url)
+            except Exception as e:
+                log.warning("Could not download screenshot: %s", e)
+                continue
+            sid = L.add_screenshot(self.conn, fixture_id, "", int(message["id"]), int(message["author"]["id"]))
+            rel = f"shots/m{fixture_id}-{sid}.{IMAGE_EXT[ct]}"
+            with open(os.path.join(self.site_dir, rel), "wb") as fh:
+                fh.write(data)
+            self.conn.execute("UPDATE screenshots SET path = ? WHERE id = ?", (rel, sid))
+            self.conn.commit()
+
+    def read_screenshots(self, limit=12):
+        """Ask the AI to read stats off new screenshots."""
+        if not self.vision:
+            return
+        rows = self.conn.execute(
+            "SELECT s.*, f.home_goals, f.away_goals, f.status AS fstatus FROM screenshots s "
+            "JOIN fixtures f ON f.id = s.fixture_id WHERE s.status = 'new' AND s.path != '' "
+            "ORDER BY s.id LIMIT ?", (limit,)).fetchall()
+        for r in rows:
+            if r["home_goals"] is None:
+                continue
+            path = os.path.join(self.site_dir, r["path"])
+            try:
+                data = open(path, "rb").read()
+                ext = r["path"].rsplit(".", 1)[-1]
+                mime = {"jpg": "image/jpeg", "webp": "image/webp"}.get(ext, "image/png")
+                stats = V.orient(self.vision(data, mime), r["home_goals"], r["away_goals"])
+            except V.VisionError as e:
+                if "429" in str(e):  # free-tier limit: try again next run
+                    log.warning("Gemini rate limit, will retry later")
+                    return
+                self.conn.execute("UPDATE screenshots SET status = 'failed', error = ? WHERE id = ?",
+                                  (str(e)[:300], r["id"]))
+                self.conn.commit()
+                continue
+            except FileNotFoundError:
+                self.conn.execute("UPDATE screenshots SET status = 'failed', error = 'file missing' WHERE id = ?",
+                                  (r["id"],))
+                self.conn.commit()
+                continue
+            self.conn.execute("UPDATE screenshots SET status = 'read', stats = ? WHERE id = ?",
+                              (json.dumps(stats), r["id"]))
+            self.conn.commit()
+            if not stats["score_matches"] and stats["screen_score"][0] is not None:
+                f = L.fixture(self.conn, r["fixture_id"])
+                admin = L.meta_get(self.conn, "admin_channel_id")
+                if admin:
+                    self.api.send(admin, f"🔎 Check MD{f['matchday']} {f['home_name']} vs {f['away_name']}: "
+                                         f"recorded {f['home_goals']}–{f['away_goals']} but the screenshot looks like "
+                                         f"{stats['screen_score'][0]}–{stats['screen_score'][1]}.")
+
+    def sync_members(self, guild_id, force=False):
+        divs = self.conn.execute("SELECT * FROM divisions WHERE status = 'setup' AND auto_register = 1 "
+                                 "AND guild_id = ?", (guild_id,)).fetchall()
+        if not divs and not force:
+            return None
+        try:
+            members = self.api.guild_members(guild_id)
+        except Exception as e:
+            log.warning("Member list unavailable: %s", e)
+            if not L.meta_get(self.conn, "warned_members_intent"):
+                L.meta_set(self.conn, "warned_members_intent", 1)
+                admin = L.meta_get(self.conn, "admin_channel_id")
+                if admin:
+                    self.api.send(admin, "⚠️ I can't see the member list yet. In the Discord Developer Portal → "
+                                         "Bot, switch on **Server Members Intent** and save.")
+            return None
+        added = []
+        for d in divs:
+            for mem in members:
+                u = mem["user"]
+                if u.get("bot"):
+                    continue
+                uid = int(u["id"])
+                user = dict(u, member=mem)
+                if not L.player_by_discord(self.conn, d["id"], uid):
+                    L.add_player(self.conn, d["id"], uid, display_name(user), avatar=avatar_url(u))
+                    added.append((d, uid))
+        for mem in members:
+            u = mem["user"]
+            if not u.get("bot"):
+                L.update_player_profile(self.conn, int(u["id"]), name=display_name(dict(u, member=mem)),
+                                        avatar=avatar_url(u))
+        if added:
+            for d in {a[0]["id"]: a[0] for a in added}.values():
+                ids = [uid for dd, uid in added if dd["id"] == d["id"]]
+                n = len(L.players(self.conn, d["id"]))
+                msg = (f"🆕 Registered for **{d['name']}**: " + ", ".join(f"<@{i}>" for i in ids)
+                       + f" ({n} players so far)")
+                for part in J.split_message(msg):
+                    self.api.send(d["fixtures_channel_id"], part)
+        return added
 
     def check_reactions(self):
         rows = self.conn.execute(
@@ -301,6 +441,24 @@ class Runner:
             self.api.send(div["results_channel_id"], f"🏳️ Forfeit: {R.fixture_line(f, False)}")
             return f"✅ Forfeit saved: {R.fixture_line(f, False)}"
 
+        if cmd == "!autoregister":
+            on = "off" not in rest.lower()
+            div = self.resolve_div(guild_id, re.sub(r"\b(on|off)\b", "", name_part, flags=re.I))
+            c.execute("UPDATE divisions SET auto_register = ? WHERE id = ?", (1 if on else 0, div["id"]))
+            c.commit()
+            if on:
+                added = self.sync_members(guild_id, force=True)
+                extra = f" Added {len(added)} members now." if added else ""
+                return (f"✅ Auto-registration is ON for **{div['name']}**. Everyone who joins the server is "
+                        f"added until the season starts.{extra}")
+            return f"✅ Auto-registration is OFF for **{div['name']}**."
+
+        if cmd == "!sync":
+            added = self.sync_members(guild_id, force=True)
+            if added is None:
+                return "Couldn't read the member list (see the message above), or no division has auto-registration on."
+            return f"✅ Synced. {len(added)} new players added."
+
         if cmd == "!postnow":
             div = self.resolve_div(guild_id, name_part)
             if div["status"] == "setup":
@@ -333,27 +491,21 @@ def main():
     before = ""
     if os.path.exists(data_path):
         before = open(data_path, encoding="utf-8").read()
-        conn.executescript("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS fixtures; "
+        conn.executescript("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS screenshots; DROP TABLE IF EXISTS fixtures; "
                            "DROP TABLE IF EXISTS players; DROP TABLE IF EXISTS divisions;")
         conn.executescript(before)
         conn.executescript(L.SCHEMA)  # adds any tables introduced by an update
+        L.migrate(conn)
     try:
-        Runner(conn, Discord(token), tz,
+        Runner(conn, Discord(token), tz, site_dir=site_dir,
                auto_confirm_hours=float(os.environ.get("AUTO_CONFIRM_HOURS", "24"))).run()
     finally:
         after = "\n".join(conn.iterdump()) + "\n"
-        # rebuild when the league changed, or when the website design itself was updated
-        import hashlib
-        design = hashlib.sha1(open(S.__file__, "rb").read()).hexdigest()
-        ver_path = os.path.join(site_dir, ".design")
-        old_design = open(ver_path).read() if os.path.exists(ver_path) else ""
-        if after != before or design != old_design:
-            os.makedirs(site_dir, exist_ok=True)
-            with open(ver_path, "w") as fh:
-                fh.write(design)
+        data_json = os.path.join(site_dir, "data.json")
+        if after != before or not os.path.exists(data_json):
             with open(data_path, "w", encoding="utf-8") as fh:
                 fh.write(after)
-            S.build(conn, site_dir, os.environ.get("SITE_TITLE", "Rebellion League"))
+            X.write(conn, data_json, os.environ.get("SITE_TITLE", "Rebellion Tour"))
             log.info("League changed, data and website updated")
 
 
