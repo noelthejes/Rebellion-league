@@ -342,7 +342,15 @@ def main():
                auto_confirm_hours=float(os.environ.get("AUTO_CONFIRM_HOURS", "24"))).run()
     finally:
         after = "\n".join(conn.iterdump()) + "\n"
-        if after != before or not os.path.exists(os.path.join(site_dir, "index.html")):
+        # rebuild when the league changed, or when the website design itself was updated
+        import hashlib
+        design = hashlib.sha1(open(S.__file__, "rb").read()).hexdigest()
+        ver_path = os.path.join(site_dir, ".design")
+        old_design = open(ver_path).read() if os.path.exists(ver_path) else ""
+        if after != before or design != old_design:
+            os.makedirs(site_dir, exist_ok=True)
+            with open(ver_path, "w") as fh:
+                fh.write(design)
             with open(data_path, "w", encoding="utf-8") as fh:
                 fh.write(after)
             S.build(conn, site_dir, os.environ.get("SITE_TITLE", "Rebellion League"))
